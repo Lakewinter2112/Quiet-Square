@@ -344,8 +344,8 @@
   .intro-note { max-width: 410px; font-size: 12px; }
   .workspace { grid-template-columns: minmax(0, 1fr); gap: 11px; }
   .board-panel { grid-row: 1; }
-  .screen-panel { grid-row: 2; }
-  .analysis-panel { grid-row: 3; grid-column: auto; display: block; }
+  .analysis-panel { grid-row: 2; grid-column: auto; display: block; }
+  .screen-panel { grid-row: 3; }
   .analysis-result { margin: 14px 0; }
   .analysis-settings { margin-bottom: 14px; }
   .brilliant-note { margin-top: 14px; }
