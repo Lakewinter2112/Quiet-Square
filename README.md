@@ -18,10 +18,6 @@ Open the local URL printed in the terminal (usually `http://localhost:5173/`) in
 
 The dev and build scripts copy the Stockfish 19 Lite single-threaded engine from `node_modules` into `public/engine`. This version is about 1.7 MB and does not require cross-origin isolation headers.
 
-Play moves on the board, paste a FEN or PGN, or use the board editor to set up a position. The engine analyzes every position automatically and shows its top three lines; pause it from the Engine panel. Screen share is an optional visual reference; the current version does not automatically recognize pieces from the captured image. Use engine review for study, not during rated games.
+Use the FEN field or board editor to set up a position. Screen share is an optional visual reference; the current version does not automatically recognize pieces from the captured image. “Brilliant” labels vary by platform, so engine analysis cannot guarantee one. Use engine review for study, not during rated games.
 
 Stockfish.js is distributed under GPL-3.0. Its license is copied alongside the browser engine in `public/engine/Stockfish-LICENSE.txt`.
-
-The piece images in `public/pieces` are the cburnett set by [Colin M.L. Burnett](https://en.wikipedia.org/wiki/User:Cburnett), licensed GPLv2+, as distributed by [lichess](https://github.com/lichess-org/lila).
-
-Opening names in `public/openings.json` come from [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0), converted to a lookup by position.
