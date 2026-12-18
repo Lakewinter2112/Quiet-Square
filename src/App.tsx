@@ -7,6 +7,9 @@ type EngineState = 'loading' | 'ready' | 'analyzing' | 'stopping' | 'error'
 type EngineLine = { score: number; label: string; moves: string[]; uci: string }
 
 const PIECE_PATH = `${import.meta.env.BASE_URL}pieces/`
+const ENGINE_PATH = `${import.meta.env.BASE_URL}engine/stockfish-19-lite-single.js`
+// the accuracy review searches every position of the game, so it goes shallower than the live analysis
+const REVIEW_DEPTH = 14
 const NAMES: Record<PieceSymbol, string> = { k: 'King', q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight', p: 'Pawn' }
 const PALETTE = ['wK', 'wQ', 'wR', 'wB', 'wN', 'wP', 'bK', 'bQ', 'bR', 'bB', 'bN', 'bP']
 
@@ -45,6 +48,38 @@ function pvToMoves(fen: string, pv: string) {
 }
 
 const moveLabel = (move: Move) => `${move.before.split(' ')[5]}${move.color === 'w' ? '.' : '...'} ${move.san}`
+
+// lichess's win chance curve, evals past 10 pawns either way count as 10
+const winPercent = (cp: number) => 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * Math.max(-1000, Math.min(1000, cp)))) - 1)
+
+// lichess's accuracy formula (https://lichess.org/page/accuracy), chess.com doesnt publish theirs
+// cps is white's eval in centipawns for every position of the game, the starting one included
+function gameAccuracy(cps: number[], firstColor: Color) {
+  const wins = cps.map(winPercent)
+  const windowSize = Math.max(2, Math.min(8, Math.floor((wins.length - 1) / 10)))
+  const played: Record<Color, { accuracy: number; weight: number }[]> = { w: [], b: [] }
+  for (let i = 0; i < wins.length - 1; i++) {
+    const color = (i % 2 === 0) === (firstColor === 'w') ? 'w' : 'b'
+    const drop = color === 'w' ? wins[i] - wins[i + 1] : wins[i + 1] - wins[i]
+    // the + 1 is lichess's allowance for the engine not being perfect
+    const accuracy = drop <= 0 ? 100 : Math.max(0, Math.min(100, 103.1668100711649 * Math.exp(-0.04354415386753951 * drop) - 3.166924740191411 + 1))
+    // moves made while the eval is swinging around weigh more, so a blunder in a sharp spot doesnt get buried under easy moves
+    const start = Math.max(0, i - windowSize + 2)
+    const stretch = wins.slice(start, start + windowSize)
+    const mean = stretch.reduce((sum, win) => sum + win, 0) / stretch.length
+    const weight = Math.max(0.5, Math.min(12, Math.sqrt(stretch.reduce((sum, win) => sum + (win - mean) ** 2, 0) / stretch.length)))
+    played[color].push({ accuracy, weight })
+  }
+  // half weighted mean and half harmonic mean, the harmonic half is what makes blunders hurt
+  const side = (color: Color) => {
+    const list = played[color]
+    if (!list.length) return undefined
+    const weighted = list.reduce((sum, move) => sum + move.accuracy * move.weight, 0) / list.reduce((sum, move) => sum + move.weight, 0)
+    const harmonic = list.length / list.reduce((sum, move) => sum + 1 / Math.max(1, move.accuracy), 0)
+    return (weighted + harmonic) / 2
+  }
+  return { w: side('w'), b: side('b') }
+}
 
 function MoveArrow({ uci, flipped, piece }: { uci: string; flipped: boolean; piece?: string }) {
   // gets the middle of a square in the svg (the svg is 8x8 so each square is 1 unit) so the arrow goes center to center
@@ -92,6 +127,7 @@ function App() {
   const [depth, setDepth] = useState(0)
   const [lines, setLines] = useState<EngineLine[]>([])
   const [rejected, setRejected] = useState(false)
+  const [reviewScores, setReviewScores] = useState<Record<string, number>>({})
   const [openings, setOpenings] = useState<Record<string, string>>({})
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [capture, setCapture] = useState<string | null>(null)
@@ -104,14 +140,20 @@ function App() {
   const workerRef = useRef<Worker | null>(null)
   const analysisFenRef = useRef('')
   const analysisActiveRef = useRef(false)
+  const reviewWorkerRef = useRef<Worker | null>(null)
+  const reviewFenRef = useRef<string | null>(null)
 
   const moves = game.history({ verbose: true })
   const fen = moves[ply]?.before ?? game.fen()
   const position = new Chess(fen)
   const lastMove = moves[ply - 1]
+  // every position of the game, the accuracy review goes through them in order
+  const gameFens = moves.length ? [moves[0].before, ...moves.map((move) => move.after)] : []
+  const missing = gameFens.findIndex((key) => !(key in reviewScores))
+  const reviewed = missing === -1 ? gameFens.length : missing
 
   useEffect(() => {
-    const worker = new Worker(`${import.meta.env.BASE_URL}engine/stockfish-19-lite-single.js`)
+    const worker = new Worker(ENGINE_PATH)
     workerRef.current = worker
     worker.onmessage = (event: MessageEvent<string>) => {
       const line = String(event.data)
@@ -152,6 +194,31 @@ function App() {
     worker.onerror = () => setEngineState('error')
     worker.postMessage('uci')
     return () => { worker.terminate(); workerRef.current = null }
+  }, [])
+
+  // separate engine for the accuracy review so it never holds up the live lines
+  useEffect(() => {
+    const worker = new Worker(ENGINE_PATH)
+    reviewWorkerRef.current = worker
+    let score = 0
+    worker.onmessage = (event: MessageEvent<string>) => {
+      const line = String(event.data)
+      const match = line.match(/\bscore (cp|mate) (-?\d+)/)
+      if (line.startsWith('info ') && match && !/\b(lower|upper)bound\b/.test(line)) {
+        // mates count as 10 pawns like lichess does, mate 0 means the side to move is already mated
+        const value = match[1] === 'mate' ? (Number(match[2]) > 0 ? 1000 : -1000) : Number(match[2])
+        score = reviewFenRef.current?.split(' ')[1] === 'b' ? -value : value
+      }
+      // if stockfish refuses a position there is no score line, so it keeps the one from the position before
+      if (line.startsWith('bestmove ') && reviewFenRef.current) {
+        const reviewedFen = reviewFenRef.current
+        const cp = score
+        reviewFenRef.current = null
+        setReviewScores((current) => ({ ...current, [reviewedFen]: cp }))
+      }
+    }
+    worker.postMessage('uci')
+    return () => { worker.terminate(); reviewWorkerRef.current = null; reviewFenRef.current = null }
   }, [])
 
   // opening names are a nice extra, the board works fine if they dont load
@@ -326,6 +393,15 @@ function App() {
     if (autoAnalyze && !editing && engineState === 'ready' && !position.isGameOver() && analysisFenRef.current !== fen) analyze()
   })
 
+  // same idea for the review, whenever its engine is free it starts on the first position without a score
+  useEffect(() => {
+    const worker = reviewWorkerRef.current
+    if (!worker || !autoAnalyze || reviewFenRef.current || reviewed === gameFens.length) return
+    reviewFenRef.current = gameFens[reviewed]
+    worker.postMessage(`position fen ${gameFens[reviewed]}`)
+    worker.postMessage(`go depth ${REVIEW_DEPTH}`)
+  })
+
   const toggleEngine = () => {
     stopSearch()
     // forget what was analyzed so resuming searches this position again
@@ -375,6 +451,8 @@ function App() {
   const mated = position.isCheckmate()
   const whitePercent = mated ? (position.turn() === 'w' ? 0 : 100) : Math.max(2, Math.min(98, 50 + 50 * Math.tanh((top?.score ?? 0) / 4)))
   const barLabel = mated ? (position.turn() === 'w' ? '0-1' : '1-0') : !top ? '0.0' : top.label.includes('M') ? top.label : `${top.score > 0 ? '+' : ''}${top.score.toFixed(1)}`
+  // only counts the reviewed part of the game, so the numbers fill in while the review catches up
+  const accuracy = gameAccuracy(gameFens.slice(0, reviewed).map((key) => reviewScores[key]), moves[0]?.color ?? 'w')
   const status = mated ? `Checkmate, ${position.turn() === 'w' ? 'black' : 'white'} wins` : position.isStalemate() ? 'Stalemate' : position.isDraw() ? 'Draw' : `${position.turn() === 'w' ? 'White' : 'Black'} to move`
   const engineNote = engineState === 'loading' ? 'Starting Stockfish...'
     : engineState === 'error' ? "Stockfish couldn't start in this browser. Reloading the page usually fixes it."
@@ -555,6 +633,14 @@ function App() {
               </div>
             ) : (
               <p className="card-note">Move a piece to start, or paste a game below.</p>
+            )}
+            {moves.length > 0 && engineState !== 'error' && (
+              <div className="accuracy">
+                <span>Accuracy</span>
+                {reviewed < gameFens.length && <span className="accuracy-note">{autoAnalyze ? `reviewing ${Math.round((100 * reviewed) / gameFens.length)}%` : 'paused'}</span>}
+                <span className="score white-ahead" title="White's accuracy">{accuracy.w?.toFixed(1) ?? '–'}</span>
+                <span className="score black-ahead" title="Black's accuracy">{accuracy.b?.toFixed(1) ?? '–'}</span>
+              </div>
             )}
           </section>
 

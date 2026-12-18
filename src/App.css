@@ -81,7 +81,7 @@
 .line-moves { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .line-moves strong { color: var(--text); }
 .score { flex: none; min-width: 52px; padding: 3px 6px; border-radius: 4px; font-size: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
-.depth-setting { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.depth-setting, .accuracy { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .depth-setting label { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
 .depth-setting strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .depth-setting input { width: 100%; margin: 8px 0 2px; accent-color: var(--accent); }
@@ -97,6 +97,9 @@
 .move-cell:hover { background: var(--raised); }
 .move-cell.current { background: var(--accent); color: #fff; }
 .move-cell.empty { color: var(--faint); cursor: default; }
+.accuracy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.accuracy > :first-child { margin-right: auto; }
+.accuracy-note { color: var(--faint); }
 
 .field-label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
 .fen-row { display: flex; gap: 8px; }
